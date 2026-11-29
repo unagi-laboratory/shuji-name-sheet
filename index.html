@@ -70,11 +70,12 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 "use strict";
 // ===== 固定値（単位：mm） =====
 const PAGE_W = 297, PAGE_H = 210;
-const MARGIN_X = 10, MARGIN_TOP = 10;
+// 用紙の端から枠までの余白。家庭用プリンタの多くは端の3〜5mmに印刷できないため5mmにする
+const MARGIN_X = 5, MARGIN_TOP = 5, MARGIN_Y_BOTTOM = 5;
 const PER_PAGE = 6;          // 1枚あたりの人数
 const GAP = 10;              // 枠と枠のすき間（切りしろ）
-const CARD_H = 186;          // 枠の高さ
-const BOTTOM = 25;           // 枠の下端から最後の字までの余白
+const CARD_H = PAGE_H - MARGIN_TOP - MARGIN_Y_BOTTOM; // 枠の高さ（200mm）
+const BOTTOM = 15;           // 枠の下端から最後の字（字面）までの余白
 const TOP_MIN = 8;           // 枠の上端から最初の字までの最小余白
 const CHAR = 26;             // 文字の大きさ
 // 丸の大きさとすき間は、文字の大きさ20mmのときの値（12・7・2.5mm）を文字の大きさに比例させる
@@ -297,7 +298,8 @@ const emu = mm => Math.round(mm * 36000);         // mm → EMU
 const TW_PAGE_W = tw(PAGE_W), TW_PAGE_H = tw(PAGE_H), TW_MX = tw(MARGIN_X);
 const TW_GAP = tw(GAP);
 const TW_CARD = Math.floor((TW_PAGE_W - TW_MX * 2 - TW_GAP * (PER_PAGE - 1)) / PER_PAGE);
-const NOTE_BEFORE = 3, NOTE_LINE = 4, MARGIN_BOTTOM = 5; // 注記の位置（mm）
+// 表の下の段落（改ページ・中心線の固定先）。表の下の余白（MARGIN_Y_BOTTOM）に収まるよう小さくする
+const NOTE_BEFORE = 0, NOTE_LINE = 1, MARGIN_BOTTOM = 2;
 
 function xmlEsc(s) {
 	return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
