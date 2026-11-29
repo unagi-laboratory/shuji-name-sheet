@@ -37,12 +37,9 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 	content: ""; position: absolute; left: 50%; top: 3mm; bottom: 3mm;
 	border-left: 0.26mm dotted #808080; transform: translateX(-50%);
 }
-.ch {
-	font-family: "YujiSyuku", serif; line-height: 1; color: #000;
-	position: relative; text-align: center;
-}
+.ch { display: block; overflow: visible; position: relative; flex: none; }
+.ch text { font-family: "YujiSyuku", serif; fill: #000; }
 .dot { border: 0.44mm dashed #000; border-radius: 50%; position: relative; }
-.footer { position: absolute; left: 10mm; bottom: 4mm; font-size: 2.6mm; color: #999; }
 
 @media print {
 	body { background: #fff; }
@@ -82,10 +79,12 @@ const CARD_H = 186;          // 枠の高さ
 const BOTTOM = 25;           // 枠の下端から最後の字までの余白
 const TOP_MIN = 8;           // 枠の上端から最初の字までの最小余白
 const CHAR = 20;             // 文字の大きさ
-const CHAR_STEP = 21;        // 1文字ぶんの縦の送り
+const CHAR_STEP = 21;        // 1文字ぶんの縦の送り（Word出力用）
 const DOT_BIG = 12;          // 姓と名の間の丸の直径
 const DOT_SMALL = 7;         // それ以外の丸の直径
-const DOT_PAD = 1;           // 丸の上下のすき間
+const DOT_PAD = 1;           // 丸の上下のすき間（Word出力用）
+const INK_GAP = 2.5;         // 字面（インクの端）から丸までのすき間（画面・印刷用）
+const MIN_INK = 0.55;        // 字面の高さの最小値（文字の大きさに対する比）。「一」などが詰まりすぎないように
 
 const CARD_W = (PAGE_W - MARGIN_X * 2 - GAP * (PER_PAGE - 1)) / PER_PAGE;
 
@@ -105,14 +104,36 @@ function parse(text) {
 	return { people, warnings };
 }
 
-// 名前1人分の縦の長さ（縮小前）
-function naturalHeight(p) {
-	const n = p.sei.length + p.mei.length;
-	let h = n * CHAR_STEP;
-	for (let k = 1; k < n; k++) {
-		h += (p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL) + DOT_PAD * 2;
+// k番目の字の前に入る丸の直径（縮小前）
+function dotSize(p, k) {
+	return p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL;
+}
+
+// ===== 字面の計測（画面・印刷用）=====
+// 文字の枠（em）ではなく実際のインクの上端・下端を測り、字面から丸までの空きをそろえる。
+// 値は文字の大きさに対する比。asc：ベースラインより上、desc：ベースラインより下
+const inkCache = new Map();
+let measureCtx = null;
+function ink(c) {
+	if (!inkCache.has(c)) {
+		if (!measureCtx) {
+			measureCtx = document.createElement("canvas").getContext("2d");
+			measureCtx.font = '100px "YujiSyuku"';
+			measureCtx.textBaseline = "alphabetic";
+		}
+		const m = measureCtx.measureText(c);
+		let asc = m.actualBoundingBoxAscent / 100, desc = m.actualBoundingBoxDescent / 100;
+		if (!(asc + desc > 0)) { asc = 0.88; desc = 0.12; } // 測れない字は文字の枠で代用
+		inkCache.set(c, { asc, desc, h: Math.max(asc + desc, MIN_INK) });
 	}
-	return h;
+	return inkCache.get(c);
+}
+
+// 名前1人分の縦の長さ（縮小前。字面ベース）
+function naturalHeight(p) {
+	const chars = p.sei.concat(p.mei);
+	return chars.reduce((h, c, k) =>
+		h + ink(c).h * CHAR + (k > 0 ? dotSize(p, k) + INK_GAP * 2 : 0), 0);
 }
 
 // 縮小率：枠の上端から最初の字まで TOP_MIN 以上空くように、文字と丸を同じ比率で縮める
@@ -120,9 +141,20 @@ function scaleOf(p) {
 	return Math.min(1, (CARD_H - BOTTOM - TOP_MIN) / naturalHeight(p));
 }
 
-// k番目の字の前に入る丸の直径（縮小前）
-function dotSize(p, k) {
-	return p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL;
+// Word出力用：文字の枠（CHAR_STEP）ベースの縦の長さと縮小率（Word側の書体は計測できないため）
+function docxNaturalHeight(p) {
+	const n = p.sei.length + p.mei.length;
+	let h = n * CHAR_STEP;
+	for (let k = 1; k < n; k++) h += dotSize(p, k) + DOT_PAD * 2;
+	return h;
+}
+function docxScaleOf(p) {
+	return Math.min(1, (CARD_H - BOTTOM - TOP_MIN) / docxNaturalHeight(p));
+}
+
+// 6人未満のページは右に寄せる（縦書きは右から読むため）。j番目の人が入る列番号
+function slotOf(count, j) {
+	return PER_PAGE - count + j;
 }
 
 function el(tag, cls, style) {
@@ -139,38 +171,50 @@ function buildCard(p, x, y) {
 	});
 	const s = scaleOf(p); // 長い名前は自動で縮める
 	const chars = p.sei.concat(p.mei);
+	const SVG = "http://www.w3.org/2000/svg";
 	chars.forEach((c, k) => {
 		if (k > 0) {
 			const d = dotSize(p, k) * s;
 			card.appendChild(el("div", "dot", {
-				width: d + "mm", height: d + "mm", margin: (DOT_PAD * s) + "mm 0", flex: "none"
+				width: d + "mm", height: d + "mm", margin: (INK_GAP * s) + "mm 0", flex: "none"
 			}));
 		}
-		const ch = el("div", "ch", {
-			fontSize: (CHAR * s) + "mm", height: (CHAR_STEP * s) + "mm",
-			lineHeight: (CHAR_STEP * s) + "mm", flex: "none"
-		});
-		ch.textContent = c;
-		card.appendChild(ch);
+		// 字はSVGで描き、字面の中心が字の箱の中心に来るようにベースラインを置く
+		const m = ink(c), size = CHAR * s, h = m.h * size;
+		const svg = document.createElementNS(SVG, "svg");
+		svg.setAttribute("class", "ch");
+		svg.setAttribute("viewBox", `0 0 ${CARD_W} ${h}`);
+		svg.style.width = CARD_W + "mm";
+		svg.style.height = h + "mm";
+		const t = document.createElementNS(SVG, "text");
+		t.setAttribute("x", CARD_W / 2);
+		t.setAttribute("y", h / 2 + (m.asc - m.desc) / 2 * size);
+		t.setAttribute("font-size", size);
+		t.setAttribute("text-anchor", "middle");
+		t.textContent = c;
+		svg.appendChild(t);
+		card.appendChild(svg);
 	});
 	return { card, scaled: s < 1 };
 }
 
-function render() {
+async function render() {
 	const { people, warnings } = parse(document.getElementById("input").value);
+	// 字面を測る前に書体の読み込みを待つ
+	const allText = people.map(p => p.sei.join("") + p.mei.join("")).join("");
+	if (allText) await document.fonts.load('100px "YujiSyuku"', allText);
 	const pages = document.getElementById("pages");
 	pages.textContent = "";
 	const msgs = warnings.slice();
 	for (let i = 0; i < people.length; i += PER_PAGE) {
 		const page = el("div", "page");
-		people.slice(i, i + PER_PAGE).forEach((p, j) => {
-			const { card, scaled } = buildCard(p, MARGIN_X + j * (CARD_W + GAP), MARGIN_TOP);
+		const group = people.slice(i, i + PER_PAGE);
+		group.forEach((p, j) => {
+			const x = MARGIN_X + slotOf(group.length, j) * (CARD_W + GAP);
+			const { card, scaled } = buildCard(p, x, MARGIN_TOP);
 			if (scaled) msgs.push(`「${p.sei.join("")}${p.mei.join("")}」：長いため文字を縮小しました。`);
 			page.appendChild(card);
 		});
-		const f = el("div", "footer");
-		f.textContent = "点線の枠にそって1人ずつ切り分けて、半紙の名前の位置の下にしいて使います";
-		page.appendChild(f);
 		pages.appendChild(page);
 	}
 	if (!people.length) msgs.push("名前が入力されていません。");
@@ -181,11 +225,11 @@ function render() {
 // ===== Word（.docx）出力 =====
 // すべてブラウザ内で生成する。外部への通信はしない。
 // 構造（Wordで手直ししやすいように）：
-//   ・1ページ＝1セクション。表1つ（枠6列＋切りしろ5列）と、その下の注記段落
+//   ・1ページ＝1セクション。表1つ（枠6列＋切りしろ5列）と、その下の空の段落
 //   ・名前は1文字ずつ段落に分け、字と字の間に「丸だけの段落」をはさむ（縦書き機能は使わない）
-//   ・丸は丸段落に固定した図形、中心線は注記段落に固定した用紙基準の図形（どちらもDrawingML）
+//   ・丸は丸段落に固定した図形、中心線は表の下の段落に固定した用紙基準の図形（どちらもDrawingML）
+//   ・6人未満のページは右に寄せ、左側の列を空にする
 const DOCX_FONT = "HG正楷書体-PRO";
-const NOTE_TEXT = "点線の枠にそって1人ずつ切り分けて、半紙の名前の位置の下にしいて使います";
 const tw = mm => Math.round(mm * 1440 / 25.4);   // mm → twip（1/1440インチ）
 const emu = mm => Math.round(mm * 36000);         // mm → EMU
 const TW_PAGE_W = tw(PAGE_W), TW_PAGE_H = tw(PAGE_H), TW_MX = tw(MARGIN_X);
@@ -234,7 +278,7 @@ function docxCell(width, p) {
 	const b = side => p ? `<w:${side} w:val="dashed" w:sz="9" w:space="0" w:color="808080"/>` : `<w:${side} w:val="nil"/>`;
 	let body = "<w:p/>";
 	if (p) {
-		const s = scaleOf(p);
+		const s = docxScaleOf(p);
 		body = p.sei.concat(p.mei).map((c, k) =>
 			(k > 0 ? docxDotPara(dotSize(p, k), s) : "") + docxCharPara(c, s)).join("");
 		// 枠の下端から最後の字までの余白（BOTTOM）は空の段落で作る。
@@ -253,9 +297,10 @@ function docxSectPr() {
 
 function docxPage(group, isLast) {
 	const grid = [], cells = [];
+	const offset = slotOf(group.length, 0); // 右寄せで空ける左側の列数
 	for (let j = 0; j < PER_PAGE; j++) {
 		if (j > 0) { grid.push(TW_GAP); cells.push(docxCell(TW_GAP, null)); }
-		grid.push(TW_CARD); cells.push(docxCell(TW_CARD, group[j]));
+		grid.push(TW_CARD); cells.push(docxCell(TW_CARD, j >= offset ? group[j - offset] : null));
 	}
 	const total = grid.reduce((a, b) => a + b, 0);
 	const tbl = `<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/>` +
@@ -266,7 +311,7 @@ function docxPage(group, isLast) {
 	// 中心線（用紙基準。枠の上下3mm内側まで）
 	let lines = "";
 	group.forEach((p, j) => {
-		const xTw = TW_MX + j * (TW_CARD + TW_GAP) + TW_CARD / 2;
+		const xTw = TW_MX + slotOf(group.length, j) * (TW_CARD + TW_GAP) + TW_CARD / 2;
 		lines += anchorShape({
 			name: "中心線", behind: true, inCell: false,
 			posH: `<wp:positionH relativeFrom="page"><wp:posOffset>${Math.round(xTw * 635)}</wp:posOffset></wp:positionH>`,
@@ -274,7 +319,8 @@ function docxPage(group, isLast) {
 			cx: 0, cy: emu(CARD_H - 6), geom: "line", lineW: emu(0.26), color: "808080", dash: "sysDot"
 		});
 	});
-	const note = `<w:p><w:pPr><w:pStyle w:val="Note"/>${isLast ? "" : docxSectPr()}</w:pPr>${lines}<w:r><w:t>${NOTE_TEXT}</w:t></w:r></w:p>`;
+	// 表の下の段落（文字は入れない。中心線の固定先とセクション区切りを兼ねる）
+	const note = `<w:p><w:pPr><w:pStyle w:val="Note"/>${isLast ? "" : docxSectPr()}</w:pPr>${lines}</w:p>`;
 	return tbl + note;
 }
 
@@ -382,8 +428,8 @@ function makeZip(files) {
 		{ type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
 }
 
-function downloadDocx() {
-	const people = render(); // 画面のプレビューと通知も同じ内容で更新する
+async function downloadDocx() {
+	const people = await render(); // 画面のプレビューと通知も同じ内容で更新する
 	if (!people.length) return;
 	const url = URL.createObjectURL(makeZip(buildDocxFiles(people)));
 	const a = document.createElement("a");
@@ -396,9 +442,10 @@ function downloadDocx() {
 }
 
 document.getElementById("make").addEventListener("click", render);
-document.getElementById("print").addEventListener("click", () => {
-	if (!document.getElementById("pages").children.length) render();
-	document.fonts.ready.then(() => window.print());
+document.getElementById("print").addEventListener("click", async () => {
+	if (!document.getElementById("pages").children.length) await render();
+	await document.fonts.ready;
+	window.print();
 });
 document.getElementById("docx").addEventListener("click", downloadDocx);
 </script>
