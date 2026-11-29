@@ -50,7 +50,7 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 <body>
 <div class="ui">
 	<h1>名前練習用下じき 作成ツール</h1>
-	<p>1行に1人、姓と名の間にスペースを入れて貼り付け、「作成」を押します。</p>
+	<p>1行に1人、姓と名の間にスペースを入れて貼り付け、「作成」を押します。印刷はA4・横・倍率100%・余白なしで。</p>
 	<textarea id="input" placeholder="習字　太郎&#10;習字　花子"></textarea>
 	<div class="info" id="fontInfo"></div>
 	<div>
@@ -59,8 +59,8 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 		<button id="docx">Wordでダウンロード</button>
 	</div>
 	<div class="msg" id="msg"></div>
-	<p class="note">印刷：A4・横・倍率100%・余白なし</p>
-	<p class="note">名前は外部に送信せず、保存もしません。</p>
+	<p class="note">書体：HG教科書体（なければ游教科書体）の太字。Wordファイルは HG教科書体 を指定します。</p>
+	<p class="note">安全性：名前はこのパソコンの中だけで処理し、外部に送信せず、保存もしません。</p>
 </div>
 <div id="pages"></div>
 
