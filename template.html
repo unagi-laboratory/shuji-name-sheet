@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<!-- Font: Yuji Syuku, Copyright 2021 The Yuji Project Authors (https://github.com/Kinutafontfactory/Yuji). Licensed under the SIL Open Font License, Version 1.1 (see OFL.txt). -->
+<meta charset="utf-8">
+<!-- 外部への通信をすべて禁止する（名簿を外に出さないため）。フォントは data: で埋め込み済み -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>名前練習用下じき 作成ツール</title>
+<style>
+@font-face {
+	font-family: "YujiSyuku";
+	src: url(data:font/woff2;base64,__FONT_BASE64__) format("woff2");
+}
+@page { size: A4 landscape; margin: 0; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #222; }
+.ui { max-width: 900px; margin: 0 auto; padding: 16px; }
+.ui h1 { font-size: 20px; margin: 0 0 8px; }
+.ui p { margin: 4px 0; font-size: 14px; }
+.ui textarea { width: 100%; height: 180px; font-size: 16px; padding: 8px; }
+.ui button { font-size: 16px; padding: 8px 20px; margin: 8px 8px 0 0; cursor: pointer; }
+.ui .msg { color: #b00; font-size: 14px; white-space: pre-line; }
+.ui .note { color: #666; font-size: 13px; }
+#pages { padding: 16px; }
+
+/* 用紙（A4横）。寸法はすべて実寸(mm) */
+.page {
+	width: 297mm; height: 210mm; background: #fff; margin: 0 auto 16px;
+	position: relative; overflow: hidden; box-shadow: 0 1px 6px rgba(0,0,0,.3);
+}
+.card {
+	position: absolute; border: 0.4mm dashed #808080;
+	display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+}
+.card::before { /* 中心線 */
+	content: ""; position: absolute; left: 50%; top: 3mm; bottom: 3mm;
+	border-left: 0.26mm dotted #808080; transform: translateX(-50%);
+}
+.ch {
+	font-family: "YujiSyuku", serif; line-height: 1; color: #000;
+	position: relative; text-align: center;
+}
+.dot { border: 0.44mm dashed #000; border-radius: 50%; position: relative; }
+.footer { position: absolute; left: 10mm; bottom: 4mm; font-size: 2.6mm; color: #999; }
+
+@media print {
+	body { background: #fff; }
+	.ui { display: none; }
+	#pages { padding: 0; }
+	.page { margin: 0; box-shadow: none; break-after: page; }
+	.page:last-child { break-after: auto; }
+}
+</style>
+</head>
+<body>
+<div class="ui">
+	<h1>名前練習用下じき 作成ツール</h1>
+	<p>名簿を貼り付けて「作成」を押してください。1行に1人、姓と名の間にスペース（全角・半角どちらでも可）を入れます。</p>
+	<textarea id="input" placeholder="習字　太郎&#10;習字　花子"></textarea>
+	<div>
+		<button id="make">作成</button>
+		<button id="print">印刷</button>
+		<button id="docx">Wordでダウンロード</button>
+	</div>
+	<div class="msg" id="msg"></div>
+	<p class="note">入力した名前はこのパソコンの中だけで処理され、外部には送信されません（このページは外部への通信を禁止する設定になっています）。保存もしないので、ページを閉じると消えます。</p>
+	<p class="note">書体：Yuji Syuku（Copyright 2021 The Yuji Project Authors, SIL Open Font License 1.1）</p>
+	<p class="note">印刷時は「用紙：A4」「向き：横」「倍率：100%（実際のサイズ）」「余白：なし」にしてください。</p>
+	<p class="note">Wordファイルはこのパソコンの中で作成して保存します（外部には送信しません）。書体は「HG正楷書体-PRO」（Microsoft Office付属）を指定しています。入っていないパソコンでは別の書体で表示されます。</p>
+</div>
+<div id="pages"></div>
+
+<script>
+"use strict";
+// ===== 固定値（単位：mm） =====
+const PAGE_W = 297, PAGE_H = 210;
+const MARGIN_X = 10, MARGIN_TOP = 10;
+const PER_PAGE = 6;          // 1枚あたりの人数
+const GAP = 10;              // 枠と枠のすき間（切りしろ）
+const CARD_H = 186;          // 枠の高さ
+const BOTTOM = 25;           // 枠の下端から最後の字までの余白
+const TOP_MIN = 8;           // 枠の上端から最初の字までの最小余白
+const CHAR = 20;             // 文字の大きさ
+const CHAR_STEP = 21;        // 1文字ぶんの縦の送り
+const DOT_BIG = 12;          // 姓と名の間の丸の直径
+const DOT_SMALL = 7;         // それ以外の丸の直径
+const DOT_PAD = 1;           // 丸の上下のすき間
+
+const CARD_W = (PAGE_W - MARGIN_X * 2 - GAP * (PER_PAGE - 1)) / PER_PAGE;
+
+function parse(text) {
+	const people = [], warnings = [];
+	text.split(/\r?\n/).forEach((line, i) => {
+		const t = line.trim();
+		if (!t) return;
+		const parts = t.split(/[ 　]+/);
+		if (parts.length < 2) {
+			warnings.push(`${i + 1}行目「${t}」：姓と名の間にスペースがないため、大きい丸を入れずに作成しました。`);
+			people.push({ sei: Array.from(t), mei: [] });
+		} else {
+			people.push({ sei: Array.from(parts[0]), mei: Array.from(parts.slice(1).join("")) });
+		}
+	});
+	return { people, warnings };
+}
+
+// 名前1人分の縦の長さ（縮小前）
+function naturalHeight(p) {
+	const n = p.sei.length + p.mei.length;
+	let h = n * CHAR_STEP;
+	for (let k = 1; k < n; k++) {
+		h += (p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL) + DOT_PAD * 2;
+	}
+	return h;
+}
+
+// 縮小率：枠の上端から最初の字まで TOP_MIN 以上空くように、文字と丸を同じ比率で縮める
+function scaleOf(p) {
+	return Math.min(1, (CARD_H - BOTTOM - TOP_MIN) / naturalHeight(p));
+}
+
+// k番目の字の前に入る丸の直径（縮小前）
+function dotSize(p, k) {
+	return p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL;
+}
+
+function el(tag, cls, style) {
+	const e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (style) Object.assign(e.style, style);
+	return e;
+}
+
+function buildCard(p, x, y) {
+	const card = el("div", "card", {
+		left: x + "mm", top: y + "mm", width: CARD_W + "mm", height: CARD_H + "mm",
+		paddingBottom: BOTTOM + "mm"
+	});
+	const s = scaleOf(p); // 長い名前は自動で縮める
+	const chars = p.sei.concat(p.mei);
+	chars.forEach((c, k) => {
+		if (k > 0) {
+			const d = dotSize(p, k) * s;
+			card.appendChild(el("div", "dot", {
+				width: d + "mm", height: d + "mm", margin: (DOT_PAD * s) + "mm 0", flex: "none"
+			}));
+		}
+		const ch = el("div", "ch", {
+			fontSize: (CHAR * s) + "mm", height: (CHAR_STEP * s) + "mm",
+			lineHeight: (CHAR_STEP * s) + "mm", flex: "none"
+		});
+		ch.textContent = c;
+		card.appendChild(ch);
+	});
+	return { card, scaled: s < 1 };
+}
+
+function render() {
+	const { people, warnings } = parse(document.getElementById("input").value);
+	const pages = document.getElementById("pages");
+	pages.textContent = "";
+	const msgs = warnings.slice();
+	for (let i = 0; i < people.length; i += PER_PAGE) {
+		const page = el("div", "page");
+		people.slice(i, i + PER_PAGE).forEach((p, j) => {
+			const { card, scaled } = buildCard(p, MARGIN_X + j * (CARD_W + GAP), MARGIN_TOP);
+			if (scaled) msgs.push(`「${p.sei.join("")}${p.mei.join("")}」：長いため文字を縮小しました。`);
+			page.appendChild(card);
+		});
+		const f = el("div", "footer");
+		f.textContent = "点線の枠にそって1人ずつ切り分けて、半紙の名前の位置の下にしいて使います";
+		page.appendChild(f);
+		pages.appendChild(page);
+	}
+	if (!people.length) msgs.push("名前が入力されていません。");
+	document.getElementById("msg").textContent = msgs.join("\n");
+	return people;
+}
+
+// ===== Word（.docx）出力 =====
+// すべてブラウザ内で生成する。外部への通信はしない。
+// 構造（Wordで手直ししやすいように）：
+//   ・1ページ＝1セクション。表1つ（枠6列＋切りしろ5列）と、その下の注記段落
+//   ・名前は1文字ずつ段落に分け、字と字の間に「丸だけの段落」をはさむ（縦書き機能は使わない）
+//   ・丸は丸段落に固定した図形、中心線は注記段落に固定した用紙基準の図形（どちらもDrawingML）
+const DOCX_FONT = "HG正楷書体-PRO";
+const NOTE_TEXT = "点線の枠にそって1人ずつ切り分けて、半紙の名前の位置の下にしいて使います";
+const tw = mm => Math.round(mm * 1440 / 25.4);   // mm → twip（1/1440インチ）
+const emu = mm => Math.round(mm * 36000);         // mm → EMU
+const TW_PAGE_W = tw(PAGE_W), TW_PAGE_H = tw(PAGE_H), TW_MX = tw(MARGIN_X);
+const TW_GAP = tw(GAP);
+const TW_CARD = Math.floor((TW_PAGE_W - TW_MX * 2 - TW_GAP * (PER_PAGE - 1)) / PER_PAGE);
+const NOTE_BEFORE = 3, NOTE_LINE = 4, MARGIN_BOTTOM = 5; // 注記の位置（mm）
+
+function xmlEsc(s) {
+	return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
+}
+
+let shapeId = 0;
+// wrapNone の固定図形（DrawingML / wps）
+function anchorShape({ name, behind, inCell, posH, posV, cx, cy, geom, lineW, color, dash }) {
+	const id = ++shapeId;
+	return `<w:r><w:rPr><w:noProof/></w:rPr><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>` +
+		`<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${1000 + id}" behindDoc="${behind ? 1 : 0}" locked="0" layoutInCell="${inCell ? 1 : 0}" allowOverlap="1">` +
+		`<wp:simplePos x="0" y="0"/>${posH}${posV}<wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>` +
+		`<wp:docPr id="${id}" name="${name} ${id}"/><wp:cNvGraphicFramePr/>` +
+		`<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/>` +
+		`<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom><a:noFill/>` +
+		`<a:ln w="${lineW}"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:prstDash val="${dash}"/></a:ln></wps:spPr>` +
+		`<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>`;
+}
+
+function docxCharPara(c, s) {
+	// 縮小しない字はスタイルの値のまま（あとで書体や大きさをスタイルでまとめて変えられる）
+	const pp = s < 1 ? `<w:spacing w:before="0" w:after="0" w:line="${tw(CHAR_STEP * s)}" w:lineRule="exact"/>` : "";
+	const sz = Math.round(CHAR * s / 25.4 * 72 * 2); // 半ポイント
+	const rp = s < 1 ? `<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>` : "";
+	return `<w:p><w:pPr><w:pStyle w:val="NameChar"/>${pp}</w:pPr><w:r>${rp ? `<w:rPr>${rp}</w:rPr>` : ""}<w:t>${xmlEsc(c)}</w:t></w:r></w:p>`;
+}
+
+function docxDotPara(d, s) {
+	const size = emu(d * s);
+	return `<w:p><w:pPr><w:pStyle w:val="NameDot"/><w:spacing w:before="0" w:after="0" w:line="${tw((d + DOT_PAD * 2) * s)}" w:lineRule="exact"/></w:pPr>` +
+		anchorShape({
+			name: "丸", behind: false, inCell: true,
+			posH: `<wp:positionH relativeFrom="column"><wp:align>center</wp:align></wp:positionH>`,
+			posV: `<wp:positionV relativeFrom="paragraph"><wp:posOffset>${emu(DOT_PAD * s)}</wp:posOffset></wp:positionV>`,
+			cx: size, cy: size, geom: "ellipse", lineW: emu(0.44), color: "000000", dash: "dash"
+		}) + `</w:p>`;
+}
+
+function docxCell(width, p) {
+	const b = side => p ? `<w:${side} w:val="dashed" w:sz="9" w:space="0" w:color="808080"/>` : `<w:${side} w:val="nil"/>`;
+	let body = "<w:p/>";
+	if (p) {
+		const s = scaleOf(p);
+		body = p.sei.concat(p.mei).map((c, k) =>
+			(k > 0 ? docxDotPara(dotSize(p, k), s) : "") + docxCharPara(c, s)).join("");
+		// 枠の下端から最後の字までの余白（BOTTOM）は空の段落で作る。
+		// セルの下余白（tcMar）を使うと、LibreOfficeでは固定した行の高さに余白が上乗せされるため
+		body += `<w:p><w:pPr><w:pStyle w:val="NameBottom"/></w:pPr></w:p>`;
+	}
+	return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/><w:tcBorders>${b("top")}${b("left")}${b("bottom")}${b("right")}</w:tcBorders>` +
+		`<w:vAlign w:val="bottom"/></w:tcPr>${body}</w:tc>`;
+}
+
+function docxSectPr() {
+	return `<w:sectPr><w:pgSz w:w="${TW_PAGE_W}" w:h="${TW_PAGE_H}" w:orient="landscape"/>` +
+		`<w:pgMar w:top="${tw(MARGIN_TOP)}" w:right="${TW_MX}" w:bottom="${tw(MARGIN_BOTTOM)}" w:left="${TW_MX}" w:header="0" w:footer="0" w:gutter="0"/>` +
+		`<w:cols w:space="425"/><w:docGrid w:linePitch="360"/></w:sectPr>`;
+}
+
+function docxPage(group, isLast) {
+	const grid = [], cells = [];
+	for (let j = 0; j < PER_PAGE; j++) {
+		if (j > 0) { grid.push(TW_GAP); cells.push(docxCell(TW_GAP, null)); }
+		grid.push(TW_CARD); cells.push(docxCell(TW_CARD, group[j]));
+	}
+	const total = grid.reduce((a, b) => a + b, 0);
+	const tbl = `<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/><w:tblInd w:w="0" w:type="dxa"/>` +
+		`<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders>` +
+		`<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>` +
+		`<w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>${grid.map(w => `<w:gridCol w:w="${w}"/>`).join("")}</w:tblGrid>` +
+		`<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="${tw(CARD_H)}" w:hRule="exact"/></w:trPr>${cells.join("")}</w:tr></w:tbl>`;
+	// 中心線（用紙基準。枠の上下3mm内側まで）
+	let lines = "";
+	group.forEach((p, j) => {
+		const xTw = TW_MX + j * (TW_CARD + TW_GAP) + TW_CARD / 2;
+		lines += anchorShape({
+			name: "中心線", behind: true, inCell: false,
+			posH: `<wp:positionH relativeFrom="page"><wp:posOffset>${Math.round(xTw * 635)}</wp:posOffset></wp:positionH>`,
+			posV: `<wp:positionV relativeFrom="page"><wp:posOffset>${emu(MARGIN_TOP + 3)}</wp:posOffset></wp:positionV>`,
+			cx: 0, cy: emu(CARD_H - 6), geom: "line", lineW: emu(0.26), color: "808080", dash: "sysDot"
+		});
+	});
+	const note = `<w:p><w:pPr><w:pStyle w:val="Note"/>${isLast ? "" : docxSectPr()}</w:pPr>${lines}<w:r><w:t>${NOTE_TEXT}</w:t></w:r></w:p>`;
+	return tbl + note;
+}
+
+function docxStyles() {
+	const font = f => `<w:rFonts w:ascii="${f}" w:eastAsia="${f}" w:hAnsi="${f}" w:cs="${f}" w:hint="eastAsia"/>`;
+	const charSz = Math.round(CHAR / 25.4 * 72 * 2);
+	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+		`<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+		`<w:docDefaults><w:rPrDefault><w:rPr>${font("游明朝")}<w:kern w:val="2"/><w:sz w:val="21"/><w:szCs w:val="21"/><w:lang w:val="en-US" w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault>` +
+		`<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>` +
+		`<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:widowControl w:val="0"/></w:pPr></w:style>` +
+		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameChar"><w:name w:val="名前の文字"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
+		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(CHAR_STEP)}" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>` +
+		`<w:rPr>${font(DOCX_FONT)}<w:color w:val="000000"/><w:sz w:val="${charSz}"/><w:szCs w:val="${charSz}"/></w:rPr></w:style>` +
+		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameDot"><w:name w:val="名前の丸"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
+		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(DOT_SMALL + DOT_PAD * 2)}" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>` +
+		`<w:rPr><w:sz w:val="4"/><w:szCs w:val="4"/></w:rPr></w:style>` +
+		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameBottom"><w:name w:val="名前の下の余白"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
+		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(BOTTOM)}" w:lineRule="exact"/></w:pPr>` +
+		`<w:rPr><w:sz w:val="4"/><w:szCs w:val="4"/></w:rPr></w:style>` +
+		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="Note"><w:name w:val="注記"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
+		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="${tw(NOTE_BEFORE)}" w:after="0" w:line="${tw(NOTE_LINE)}" w:lineRule="exact"/></w:pPr>` +
+		`<w:rPr>${font("游ゴシック")}<w:color w:val="999999"/><w:sz w:val="15"/><w:szCs w:val="15"/></w:rPr></w:style>` +
+		`</w:styles>`;
+}
+
+function buildDocxFiles(people) {
+	shapeId = 0;
+	let body = "";
+	const pageCount = Math.ceil(people.length / PER_PAGE);
+	for (let i = 0; i < pageCount; i++) {
+		body += docxPage(people.slice(i * PER_PAGE, (i + 1) * PER_PAGE), i === pageCount - 1);
+	}
+	const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ` +
+		`xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ` +
+		`xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">` +
+		`<w:body>${body}${docxSectPr()}</w:body></w:document>`;
+	const settings = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+		`<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:defaultTabStop w:val="840"/>` +
+		`<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>`;
+	const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+	return [
+		["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+			`<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
+			`<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
+			`<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>` +
+			`<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>`],
+		["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+			`<Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`],
+		["word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+			`<Relationship Id="rId1" Type="${R}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${R}/settings" Target="settings.xml"/></Relationships>`],
+		["word/document.xml", doc],
+		["word/styles.xml", docxStyles()],
+		["word/settings.xml", settings],
+	];
+}
+
+// ===== 無圧縮zip（STORE方式）=====
+// docxの中身はXMLだけで小さいため圧縮は不要。ライブラリを同梱せず自前で作る。
+const CRC_TABLE = (() => {
+	const t = new Uint32Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n;
+		for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+		t[n] = c >>> 0;
+	}
+	return t;
+})();
+
+function crc32(bytes) {
+	let c = 0xFFFFFFFF;
+	for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+	return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function makeZip(files) {
+	const enc = new TextEncoder();
+	const now = new Date();
+	const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+	const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+	const parts = [], central = [];
+	let offset = 0;
+	for (const [name, text] of files) {
+		const nameB = enc.encode(name), data = enc.encode(text), crc = crc32(data);
+		const lh = new DataView(new ArrayBuffer(30));
+		lh.setUint32(0, 0x04034B50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
+		lh.setUint16(8, 0, true); lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true);
+		lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true);
+		lh.setUint16(26, nameB.length, true); lh.setUint16(28, 0, true);
+		parts.push(new Uint8Array(lh.buffer), nameB, data);
+		const ch = new DataView(new ArrayBuffer(46));
+		ch.setUint32(0, 0x02014B50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true);
+		ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true); ch.setUint16(12, dosTime, true); ch.setUint16(14, dosDate, true);
+		ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true);
+		ch.setUint16(28, nameB.length, true); ch.setUint32(42, offset, true);
+		central.push(new Uint8Array(ch.buffer), nameB);
+		offset += 30 + nameB.length + data.length;
+	}
+	const cdSize = central.reduce((a, b) => a + b.length, 0);
+	const end = new DataView(new ArrayBuffer(22));
+	end.setUint32(0, 0x06054B50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+	end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+	return new Blob([...parts, ...central, new Uint8Array(end.buffer)],
+		{ type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+
+function downloadDocx() {
+	const people = render(); // 画面のプレビューと通知も同じ内容で更新する
+	if (!people.length) return;
+	const url = URL.createObjectURL(makeZip(buildDocxFiles(people)));
+	const a = document.createElement("a");
+	a.href = url;
+	a.download = "名前練習用下じき.docx";
+	document.body.appendChild(a);
+	a.click();
+	a.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+document.getElementById("make").addEventListener("click", render);
+document.getElementById("print").addEventListener("click", () => {
+	if (!document.getElementById("pages").children.length) render();
+	document.fonts.ready.then(() => window.print());
+});
+document.getElementById("docx").addEventListener("click", downloadDocx);
+</script>
+</body>
+</html>
