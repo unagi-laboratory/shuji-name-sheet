@@ -38,7 +38,10 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 	border-left: 0.26mm dotted #808080; transform: translateX(-50%);
 }
 .ch { display: block; overflow: visible; position: relative; flex: none; }
-.ch text { font-family: "YujiSyuku", serif; fill: #000; }
+.ch text { fill: #000; }
+.ui label { font-size: 14px; }
+.ui select { font-size: 16px; padding: 4px; }
+.ui .info { color: #555; font-size: 14px; white-space: pre-line; }
 .dot { border: 0.44mm dashed #000; border-radius: 50%; position: relative; }
 
 @media print {
@@ -56,15 +59,26 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 	<p>名簿を貼り付けて「作成」を押してください。1行に1人、姓と名の間にスペース（全角・半角どちらでも可）を入れます。</p>
 	<textarea id="input" placeholder="習字　太郎&#10;習字　花子"></textarea>
 	<div>
+		<label>書体：
+			<select id="font">
+				<option value="kyokasho-bold" selected>教科書体（太字）</option>
+				<option value="kyokasho">教科書体（標準）</option>
+				<option value="yuji">Yuji Syuku（毛筆風・このページに同梱）</option>
+			</select>
+		</label>
+	</div>
+	<div class="info" id="fontInfo"></div>
+	<div>
 		<button id="make">作成</button>
 		<button id="print">印刷</button>
 		<button id="docx">Wordでダウンロード</button>
 	</div>
 	<div class="msg" id="msg"></div>
 	<p class="note">入力した名前はこのパソコンの中だけで処理され、外部には送信されません（このページは外部への通信を禁止する設定になっています）。保存もしないので、ページを閉じると消えます。</p>
-	<p class="note">書体：Yuji Syuku（Copyright 2021 The Yuji Project Authors, SIL Open Font License 1.1）</p>
+	<p class="note">教科書体は、パソコンに入っている書体を使います（Windows 10以降：UD デジタル 教科書体、Mac：游教科書体）。見つからないときは Yuji Syuku で作成します。Macで游教科書体が見つからない場合は、アプリ「Font Book」で游教科書体をダウンロードしてください。</p>
+	<p class="note">同梱書体：Yuji Syuku（Copyright 2021 The Yuji Project Authors, SIL Open Font License 1.1）</p>
 	<p class="note">印刷時は「用紙：A4」「向き：横」「倍率：100%（実際のサイズ）」「余白：なし」にしてください。</p>
-	<p class="note">Wordファイルはこのパソコンの中で作成して保存します（外部には送信しません）。書体は「HG正楷書体-PRO」（Microsoft Office付属）を指定しています。入っていないパソコンでは別の書体で表示されます。</p>
+	<p class="note">Wordファイルはこのパソコンの中で作成して保存します（外部には送信しません）。書体は、教科書体を選んだときは「UD デジタル 教科書体」（Windows 10以降に標準搭載）、Yuji Syuku を選んだときは「HG正楷書体-PRO」（Microsoft Office付属）を指定します。入っていないパソコンでは別の書体で表示されます。</p>
 </div>
 <div id="pages"></div>
 
@@ -109,24 +123,84 @@ function dotSize(p, k) {
 	return p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL;
 }
 
+// ===== 書体 =====
+// 教科書体はパソコンに入っている書体を使う（ライセンス上このページに埋め込めないため）。
+// 候補を上から順に探し、最初に見つかったものを使う。どれもなければ同梱の Yuji Syuku にする。
+const YUJI = { family: "YujiSyuku", weight: 400, label: "Yuji Syuku", embedded: true };
+const FONT_CHOICES = {
+	"kyokasho-bold": [
+		{ family: "UD Digi Kyokasho N-B", weight: 400, label: "UD デジタル 教科書体 N-B" },
+		{ family: "UD デジタル 教科書体 N-B", weight: 400, label: "UD デジタル 教科書体 N-B" },
+		{ family: "YuKyokasho", weight: 700, label: "游教科書体（太字）" },
+		{ family: "游教科書体", weight: 700, label: "游教科書体（太字）" },
+	],
+	"kyokasho": [
+		{ family: "UD Digi Kyokasho N-R", weight: 400, label: "UD デジタル 教科書体 N-R" },
+		{ family: "UD デジタル 教科書体 N-R", weight: 400, label: "UD デジタル 教科書体 N-R" },
+		{ family: "YuKyokasho", weight: 500, label: "游教科書体" },
+		{ family: "游教科書体", weight: 500, label: "游教科書体" },
+	],
+	"yuji": [YUJI],
+};
+
+let measureCtx = null;
+function ctx2d() {
+	if (!measureCtx) {
+		measureCtx = document.createElement("canvas").getContext("2d");
+		measureCtx.textBaseline = "alphabetic";
+	}
+	return measureCtx;
+}
+const cssFont = f => `${f.weight} 100px "${f.family}"`;
+
+// その書体がパソコンに入っているか。全角の字は幅がどの書体でも同じなので、
+// 欧文の幅と和字の字面の位置をまとめて比べ、代わりの書体（2種類）と違えば「入っている」とみなす
+function isInstalled(f) {
+	const c = ctx2d();
+	const sig = font => {
+		c.font = font;
+		const a = c.measureText("mmWWiil10"), b = c.measureText("永あ");
+		return [a.width, b.actualBoundingBoxAscent, b.actualBoundingBoxDescent,
+			b.actualBoundingBoxLeft, b.actualBoundingBoxRight].map(v => v.toFixed(2)).join(",");
+	};
+	return ["monospace", "serif"].every(g => sig(`${cssFont(f)}, ${g}`) !== sig(`${f.weight} 100px ${g}`));
+}
+
+// 選択に応じて実際に使う書体を決める。notice：見つからず切り替えたときの知らせ
+function resolveFont(choice) {
+	if (choice === "yuji") return { font: YUJI, notice: "" };
+	const found = (FONT_CHOICES[choice] || []).find(isInstalled);
+	if (found) return { font: found, notice: "" };
+	return {
+		font: YUJI,
+		notice: "このパソコンには教科書体（UD デジタル 教科書体／游教科書体）が見つからないため、Yuji Syuku で作成しました。" +
+			"Wordファイルには UD デジタル 教科書体 を指定します。"
+	};
+}
+// Wordファイルに指定する書体（Wordを開くパソコンの書体で表示されるため、Windows標準の書体名にする）
+const DOCX_FONTS = {
+	"kyokasho-bold": "UD デジタル 教科書体 N-B",
+	"kyokasho": "UD デジタル 教科書体 N-R",
+	"yuji": "HG正楷書体-PRO",  // Yuji Syuku は通常Wordに入っていないため、近い楷書体にする
+};
+let currentFont = YUJI;          // 画面・印刷に使っている書体
+let currentDocxFont = DOCX_FONTS["kyokasho-bold"];
+
 // ===== 字面の計測（画面・印刷用）=====
 // 文字の枠（em）ではなく実際のインクの上端・下端を測り、字面から丸までの空きをそろえる。
 // 値は文字の大きさに対する比。asc：ベースラインより上、desc：ベースラインより下
 const inkCache = new Map();
-let measureCtx = null;
 function ink(c) {
-	if (!inkCache.has(c)) {
-		if (!measureCtx) {
-			measureCtx = document.createElement("canvas").getContext("2d");
-			measureCtx.font = '100px "YujiSyuku"';
-			measureCtx.textBaseline = "alphabetic";
-		}
-		const m = measureCtx.measureText(c);
+	const key = cssFont(currentFont) + "\u0000" + c;
+	if (!inkCache.has(key)) {
+		const ctx = ctx2d();
+		ctx.font = `${cssFont(currentFont)}, serif`;
+		const m = ctx.measureText(c);
 		let asc = m.actualBoundingBoxAscent / 100, desc = m.actualBoundingBoxDescent / 100;
 		if (!(asc + desc > 0)) { asc = 0.88; desc = 0.12; } // 測れない字は文字の枠で代用
-		inkCache.set(c, { asc, desc, h: Math.max(asc + desc, MIN_INK) });
+		inkCache.set(key, { asc, desc, h: Math.max(asc + desc, MIN_INK) });
 	}
-	return inkCache.get(c);
+	return inkCache.get(key);
 }
 
 // 名前1人分の縦の長さ（縮小前。字面ベース）
@@ -191,6 +265,8 @@ function buildCard(p, x, y) {
 		t.setAttribute("y", h / 2 + (m.asc - m.desc) / 2 * size);
 		t.setAttribute("font-size", size);
 		t.setAttribute("text-anchor", "middle");
+		t.style.fontFamily = `"${currentFont.family}", serif`;
+		t.style.fontWeight = currentFont.weight;
 		t.textContent = c;
 		svg.appendChild(t);
 		card.appendChild(svg);
@@ -200,9 +276,14 @@ function buildCard(p, x, y) {
 
 async function render() {
 	const { people, warnings } = parse(document.getElementById("input").value);
-	// 字面を測る前に書体の読み込みを待つ
+	// 書体を決め、字面を測る前に読み込みを待つ
+	const choice = document.getElementById("font").value;
+	const { font, notice } = resolveFont(choice);
+	currentFont = font;
+	currentDocxFont = DOCX_FONTS[choice];
+	document.getElementById("fontInfo").textContent = notice || `書体：${font.label}`;
 	const allText = people.map(p => p.sei.join("") + p.mei.join("")).join("");
-	if (allText) await document.fonts.load('100px "YujiSyuku"', allText);
+	if (allText) await document.fonts.load(cssFont(font), allText);
 	const pages = document.getElementById("pages");
 	pages.textContent = "";
 	const msgs = warnings.slice();
@@ -229,7 +310,6 @@ async function render() {
 //   ・名前は1文字ずつ段落に分け、字と字の間に「丸だけの段落」をはさむ（縦書き機能は使わない）
 //   ・丸は丸段落に固定した図形、中心線は表の下の段落に固定した用紙基準の図形（どちらもDrawingML）
 //   ・6人未満のページは右に寄せ、左側の列を空にする
-const DOCX_FONT = "HG正楷書体-PRO";
 const tw = mm => Math.round(mm * 1440 / 25.4);   // mm → twip（1/1440インチ）
 const emu = mm => Math.round(mm * 36000);         // mm → EMU
 const TW_PAGE_W = tw(PAGE_W), TW_PAGE_H = tw(PAGE_H), TW_MX = tw(MARGIN_X);
@@ -334,7 +414,7 @@ function docxStyles() {
 		`<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:widowControl w:val="0"/></w:pPr></w:style>` +
 		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameChar"><w:name w:val="名前の文字"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
 		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(CHAR_STEP)}" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>` +
-		`<w:rPr>${font(DOCX_FONT)}<w:color w:val="000000"/><w:sz w:val="${charSz}"/><w:szCs w:val="${charSz}"/></w:rPr></w:style>` +
+		`<w:rPr>${font(currentDocxFont)}<w:color w:val="000000"/><w:sz w:val="${charSz}"/><w:szCs w:val="${charSz}"/></w:rPr></w:style>` +
 		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameDot"><w:name w:val="名前の丸"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
 		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(DOT_SMALL + DOT_PAD * 2)}" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>` +
 		`<w:rPr><w:sz w:val="4"/><w:szCs w:val="4"/></w:rPr></w:style>` +
@@ -442,6 +522,9 @@ async function downloadDocx() {
 }
 
 document.getElementById("make").addEventListener("click", render);
+document.getElementById("font").addEventListener("change", () => {
+	if (document.getElementById("pages").children.length) render();
+});
 document.getElementById("print").addEventListener("click", async () => {
 	if (!document.getElementById("pages").children.length) await render();
 	await document.fonts.ready;
