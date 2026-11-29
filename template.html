@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<!-- Font: Yuji Syuku, Copyright 2021 The Yuji Project Authors (https://github.com/Kinutafontfactory/Yuji). Licensed under the SIL Open Font License, Version 1.1 (see OFL.txt). -->
+<meta charset="utf-8">
+<!-- 外部への通信をすべて禁止する（名簿を外に出さないため）。フォントは data: で埋め込み済み -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>名前練習用下じき 作成ツール</title>
+<style>
+@font-face {
+	font-family: "YujiSyuku";
+	src: url(data:font/woff2;base64,__FONT_BASE64__) format("woff2");
+}
+@page { size: A4 landscape; margin: 0; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #222; }
+.ui { max-width: 900px; margin: 0 auto; padding: 16px; }
+.ui h1 { font-size: 20px; margin: 0 0 8px; }
+.ui p { margin: 4px 0; font-size: 14px; }
+.ui textarea { width: 100%; height: 180px; font-size: 16px; padding: 8px; }
+.ui button { font-size: 16px; padding: 8px 20px; margin: 8px 8px 0 0; cursor: pointer; }
+.ui .msg { color: #b00; font-size: 14px; white-space: pre-line; }
+.ui .note { color: #666; font-size: 13px; }
+#pages { padding: 16px; }
+
+/* 用紙（A4横）。寸法はすべて実寸(mm) */
+.page {
+	width: 297mm; height: 210mm; background: #fff; margin: 0 auto 16px;
+	position: relative; overflow: hidden; box-shadow: 0 1px 6px rgba(0,0,0,.3);
+}
+.card {
+	position: absolute; border: 0.4mm dashed #808080;
+	display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+}
+.card::before { /* 中心線 */
+	content: ""; position: absolute; left: 50%; top: 3mm; bottom: 3mm;
+	border-left: 0.26mm dotted #808080; transform: translateX(-50%);
+}
+.ch {
+	font-family: "YujiSyuku", serif; line-height: 1; color: #000;
+	position: relative; text-align: center;
+}
+.dot { border: 0.44mm dashed #000; border-radius: 50%; position: relative; }
+.footer { position: absolute; left: 10mm; bottom: 4mm; font-size: 2.6mm; color: #999; }
+
+@media print {
+	body { background: #fff; }
+	.ui { display: none; }
+	#pages { padding: 0; }
+	.page { margin: 0; box-shadow: none; break-after: page; }
+	.page:last-child { break-after: auto; }
+}
+</style>
+</head>
+<body>
+<div class="ui">
+	<h1>名前練習用下じき 作成ツール</h1>
+	<p>名簿を貼り付けて「作成」を押してください。1行に1人、姓と名の間にスペース（全角・半角どちらでも可）を入れます。</p>
+	<textarea id="input" placeholder="習字　太郎&#10;習字　花子"></textarea>
+	<div>
+		<button id="make">作成</button>
+		<button id="print">印刷</button>
+	</div>
+	<div class="msg" id="msg"></div>
+	<p class="note">入力した名前はこのパソコンの中だけで処理され、外部には送信されません（このページは外部への通信を禁止する設定になっています）。保存もしないので、ページを閉じると消えます。</p>
+	<p class="note">書体：Yuji Syuku（Copyright 2021 The Yuji Project Authors, SIL Open Font License 1.1）</p>
+	<p class="note">印刷時は「用紙：A4」「向き：横」「倍率：100%（実際のサイズ）」「余白：なし」にしてください。</p>
+</div>
+<div id="pages"></div>
+
+<script>
+"use strict";
+// ===== 固定値（単位：mm） =====
+const PAGE_W = 297, PAGE_H = 210;
+const MARGIN_X = 10, MARGIN_TOP = 10;
+const PER_PAGE = 6;          // 1枚あたりの人数
+const GAP = 10;              // 枠と枠のすき間（切りしろ）
+const CARD_H = 186;          // 枠の高さ
+const BOTTOM = 25;           // 枠の下端から最後の字までの余白
+const TOP_MIN = 8;           // 枠の上端から最初の字までの最小余白
+const CHAR = 20;             // 文字の大きさ
+const CHAR_STEP = 21;        // 1文字ぶんの縦の送り
+const DOT_BIG = 12;          // 姓と名の間の丸の直径
+const DOT_SMALL = 7;         // それ以外の丸の直径
+const DOT_PAD = 1;           // 丸の上下のすき間
+
+const CARD_W = (PAGE_W - MARGIN_X * 2 - GAP * (PER_PAGE - 1)) / PER_PAGE;
+
+function parse(text) {
+	const people = [], warnings = [];
+	text.split(/\r?\n/).forEach((line, i) => {
+		const t = line.trim();
+		if (!t) return;
+		const parts = t.split(/[ 　]+/);
+		if (parts.length < 2) {
+			warnings.push(`${i + 1}行目「${t}」：姓と名の間にスペースがないため、大きい丸を入れずに作成しました。`);
+			people.push({ sei: Array.from(t), mei: [] });
+		} else {
+			people.push({ sei: Array.from(parts[0]), mei: Array.from(parts.slice(1).join("")) });
+		}
+	});
+	return { people, warnings };
+}
+
+// 名前1人分の縦の長さ（縮小前）
+function naturalHeight(p) {
+	const n = p.sei.length + p.mei.length;
+	let h = n * CHAR_STEP;
+	for (let k = 1; k < n; k++) {
+		h += (p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL) + DOT_PAD * 2;
+	}
+	return h;
+}
+
+function el(tag, cls, style) {
+	const e = document.createElement(tag);
+	if (cls) e.className = cls;
+	if (style) Object.assign(e.style, style);
+	return e;
+}
+
+function buildCard(p, x, y) {
+	const card = el("div", "card", {
+		left: x + "mm", top: y + "mm", width: CARD_W + "mm", height: CARD_H + "mm",
+		paddingBottom: BOTTOM + "mm"
+	});
+	const avail = CARD_H - BOTTOM - TOP_MIN;
+	const s = Math.min(1, avail / naturalHeight(p)); // 長い名前は自動で縮める
+	const chars = p.sei.concat(p.mei);
+	chars.forEach((c, k) => {
+		if (k > 0) {
+			const d = (p.mei.length && k === p.sei.length ? DOT_BIG : DOT_SMALL) * s;
+			card.appendChild(el("div", "dot", {
+				width: d + "mm", height: d + "mm", margin: (DOT_PAD * s) + "mm 0", flex: "none"
+			}));
+		}
+		const ch = el("div", "ch", {
+			fontSize: (CHAR * s) + "mm", height: (CHAR_STEP * s) + "mm",
+			lineHeight: (CHAR_STEP * s) + "mm", flex: "none"
+		});
+		ch.textContent = c;
+		card.appendChild(ch);
+	});
+	return { card, scaled: s < 1 };
+}
+
+function render() {
+	const { people, warnings } = parse(document.getElementById("input").value);
+	const pages = document.getElementById("pages");
+	pages.textContent = "";
+	const msgs = warnings.slice();
+	for (let i = 0; i < people.length; i += PER_PAGE) {
+		const page = el("div", "page");
+		people.slice(i, i + PER_PAGE).forEach((p, j) => {
+			const { card, scaled } = buildCard(p, MARGIN_X + j * (CARD_W + GAP), MARGIN_TOP);
+			if (scaled) msgs.push(`「${p.sei.join("")}${p.mei.join("")}」：長いため文字を縮小しました。`);
+			page.appendChild(card);
+		});
+		const f = el("div", "footer");
+		f.textContent = "点線の枠にそって1人ずつ切り分けて、半紙の名前の位置の下にしいて使います";
+		page.appendChild(f);
+		pages.appendChild(page);
+	}
+	if (!people.length) msgs.push("名前が入力されていません。");
+	document.getElementById("msg").textContent = msgs.join("\n");
+}
+
+document.getElementById("make").addEventListener("click", render);
+document.getElementById("print").addEventListener("click", () => {
+	if (!document.getElementById("pages").children.length) render();
+	document.fonts.ready.then(() => window.print());
+});
+</script>
+</body>
+</html>
