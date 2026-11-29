@@ -50,7 +50,7 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 <body>
 <div class="ui">
 	<h1>名前練習用下じき 作成ツール</h1>
-	<p>名簿を貼り付けて「作成」を押してください。1行に1人、姓と名の間にスペース（全角・半角どちらでも可）を入れます。</p>
+	<p>1行に1人、姓と名の間にスペースを入れて貼り付け、「作成」を押します。</p>
 	<textarea id="input" placeholder="習字　太郎&#10;習字　花子"></textarea>
 	<div class="info" id="fontInfo"></div>
 	<div>
@@ -59,10 +59,8 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 		<button id="docx">Wordでダウンロード</button>
 	</div>
 	<div class="msg" id="msg"></div>
-	<p class="note">入力した名前はこのパソコンの中だけで処理され、外部には送信されません（このページは外部への通信を禁止する設定になっています）。保存もしないので、ページを閉じると消えます。</p>
-	<p class="note">書体は、パソコンに入っている教科書体を太字にして使います。HG教科書体（Microsoft Office付属）を使い、見つからないときは游教科書体（Macに付属）を使います。どちらも見つからないときは、ブラウザ標準の明朝体で作成します。Macで游教科書体が見つからない場合は、アプリ「Font Book」で游教科書体をダウンロードしてください。</p>
-	<p class="note">印刷時は「用紙：A4」「向き：横」「倍率：100%（実際のサイズ）」「余白：なし」にしてください。</p>
-	<p class="note">Wordファイルはこのパソコンの中で作成して保存します（外部には送信しません）。書体は「HG教科書体」（Microsoft Office付属）の太字を指定します。HG教科書体が入っていないパソコンでは別の書体で表示されます。</p>
+	<p class="note">書体はHG教科書体（なければ游教科書体）の太字を使います。Wordファイルは HG教科書体 を指定します。</p>
+	<p class="note">入力した名前はこのパソコンの中だけで処理し、外部に送信せず、保存もしません。</p>
 </div>
 <div id="pages"></div>
 
@@ -91,6 +89,12 @@ const WORD_ASC = 0.859, WORD_DESC = 0.141;
 
 const CARD_W = (PAGE_W - MARGIN_X * 2 - GAP * (PER_PAGE - 1)) / PER_PAGE;
 
+// 1字ずつに分ける。異体字セレクタ（葛󠄀 など）は前の字とまとめて1字にする
+const GRAPHEME = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter("ja", { granularity: "grapheme" }) : null;
+function chars(s) {
+	return GRAPHEME ? Array.from(GRAPHEME.segment(s), g => g.segment) : Array.from(s);
+}
+
 function parse(text) {
 	const people = [], warnings = [];
 	text.split(/\r?\n/).forEach((line, i) => {
@@ -99,9 +103,9 @@ function parse(text) {
 		const parts = t.split(/[ 　]+/);
 		if (parts.length < 2) {
 			warnings.push(`${i + 1}行目「${t}」：姓と名の間にスペースがないため、大きい丸を入れずに作成しました。`);
-			people.push({ sei: Array.from(t), mei: [] });
+			people.push({ sei: chars(t), mei: [] });
 		} else {
-			people.push({ sei: Array.from(parts[0]), mei: Array.from(parts.slice(1).join("")) });
+			people.push({ sei: chars(parts[0]), mei: chars(parts.slice(1).join("")) });
 		}
 	});
 	return { people, warnings };
@@ -155,9 +159,34 @@ function resolveFont() {
 	const found = FONT_CANDIDATES.find(isInstalled) || FALLBACK;
 	if (found.family.startsWith("HG")) return { font: found, notice: "" };
 	const what = found === FALLBACK ? "HG教科書体・游教科書体" : "HG教科書体";
-	return { font: found, notice: `このパソコンには ${what} が見つからないため、${found.label} で作成しました。Wordファイルには ${DOCX_FONT} を指定します。` };
+	return { font: found, notice: `${what}が見つからないため、${found.label}で作成しました（Wordファイルは${DOCX_FONT}を指定）。` };
 }
 let currentFont = FALLBACK;          // 画面・印刷に使っている書体
+
+// その字が書体に入っているか。入っていない字はブラウザが別の書体で描くので、
+// 代わりの書体を明朝・ゴシックの2通りにして描き比べ、違えば「入っていない」とみなす
+const glyphCache = new Map();
+let glyphCanvas = null;
+function hasGlyph(f, c) {
+	const key = cssFont(f) + "\u0000" + c;
+	if (!glyphCache.has(key)) {
+		if (!glyphCanvas) {
+			glyphCanvas = document.createElement("canvas");
+			glyphCanvas.width = glyphCanvas.height = 64;
+		}
+		const g = glyphCanvas.getContext("2d", { willReadFrequently: true });
+		const draw = generic => {
+			g.clearRect(0, 0, 64, 64);
+			g.font = `${f.weight} 48px "${f.family}", ${generic}`;
+			g.textBaseline = "alphabetic";
+			g.fillText(c, 8, 52);
+			return g.getImageData(0, 0, 64, 64).data;
+		};
+		const a = draw("serif"), b = draw("sans-serif");
+		glyphCache.set(key, a.every((v, i) => v === b[i]));
+	}
+	return glyphCache.get(key);
+}
 
 // ===== 字面の計測（画面・印刷用）=====
 // 文字の枠（em）ではなく実際のインクの上端・下端を測り、字面から丸までの空きをそろえる。
@@ -258,7 +287,7 @@ function buildCard(p, x, y) {
 		svg.appendChild(t);
 		card.appendChild(svg);
 	});
-	return { card, scaled: s < 1 };
+	return { card, scale: s };
 }
 
 async function render() {
@@ -277,8 +306,13 @@ async function render() {
 		const group = people.slice(i, i + PER_PAGE);
 		group.forEach((p, j) => {
 			const x = MARGIN_X + slotOf(group.length, j) * (CARD_W + GAP);
-			const { card, scaled } = buildCard(p, x, MARGIN_TOP);
-			if (scaled) msgs.push(`「${p.sei.join("")}${p.mei.join("")}」：長いため文字を縮小しました。`);
+			const { card, scale } = buildCard(p, x, MARGIN_TOP);
+			const name = p.sei.join("") + p.mei.join("");
+			if (scale < 1) msgs.push(`「${name}」：長いため${Math.floor(scale * 100)}%に縮小しました。`);
+			if (font !== FALLBACK) {
+				const missing = [...new Set(p.sei.concat(p.mei).filter(c => !hasGlyph(font, c)))];
+				if (missing.length) msgs.push(`「${name}」：${missing.map(c => `「${c}」`).join("")}は${font.label}にないため、別の書体で表示しています。`);
+			}
 			page.appendChild(card);
 		});
 		pages.appendChild(page);
