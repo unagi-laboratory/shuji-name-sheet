@@ -60,9 +60,9 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 	</div>
 	<div class="msg" id="msg"></div>
 	<p class="note">入力した名前はこのパソコンの中だけで処理され、外部には送信されません（このページは外部への通信を禁止する設定になっています）。保存もしないので、ページを閉じると消えます。</p>
-	<p class="note">書体は、パソコンに入っている教科書体を太字にし、さらに線を太くして使います。HG教科書体（Microsoft Office付属）を使い、見つからないときは游教科書体（Macに付属）を使います。どちらも見つからないときは、ブラウザ標準の明朝体で作成します。Macで游教科書体が見つからない場合は、アプリ「Font Book」で游教科書体をダウンロードしてください。</p>
+	<p class="note">書体は、パソコンに入っている教科書体を太字にして使います。HG教科書体（Microsoft Office付属）を使い、見つからないときは游教科書体（Macに付属）を使います。どちらも見つからないときは、ブラウザ標準の明朝体で作成します。Macで游教科書体が見つからない場合は、アプリ「Font Book」で游教科書体をダウンロードしてください。</p>
 	<p class="note">印刷時は「用紙：A4」「向き：横」「倍率：100%（実際のサイズ）」「余白：なし」にしてください。</p>
-	<p class="note">Wordファイルはこのパソコンの中で作成して保存します（外部には送信しません）。書体は「HG教科書体」（Microsoft Office付属）を太字にし、さらに文字に輪郭線を付けて太くします。HG教科書体が入っていないパソコンでは別の書体で表示されます。</p>
+	<p class="note">Wordファイルはこのパソコンの中で作成して保存します（外部には送信しません）。書体は「HG教科書体」（Microsoft Office付属）の太字を指定します。HG教科書体が入っていないパソコンでは別の書体で表示されます。</p>
 </div>
 <div id="pages"></div>
 
@@ -70,18 +70,19 @@ body { margin: 0; font-family: system-ui, sans-serif; background: #eee; color: #
 "use strict";
 // ===== 固定値（単位：mm） =====
 const PAGE_W = 297, PAGE_H = 210;
-const MARGIN_X = 10, MARGIN_TOP = 10;
+// 用紙の端から枠までの余白。家庭用プリンタの多くは端の3〜5mmに印刷できないため5mmにする
+const MARGIN_X = 5, MARGIN_TOP = 5, MARGIN_Y_BOTTOM = 5;
 const PER_PAGE = 6;          // 1枚あたりの人数
 const GAP = 10;              // 枠と枠のすき間（切りしろ）
-const CARD_H = 186;          // 枠の高さ
-const BOTTOM = 25;           // 枠の下端から最後の字までの余白
+const CARD_H = PAGE_H - MARGIN_TOP - MARGIN_Y_BOTTOM; // 枠の高さ（200mm）
+const BOTTOM = 15;           // 枠の下端から最後の字（字面）までの余白
 const TOP_MIN = 8;           // 枠の上端から最初の字までの最小余白
-const CHAR = 20;             // 文字の大きさ
-const DOT_BIG = 12;          // 姓と名の間の丸の直径
-const DOT_SMALL = 7;         // それ以外の丸の直径
-const INK_GAP = 2.5;         // 字面（インクの端）から丸までのすき間（画面・印刷・Word共通）
+const CHAR = 26;             // 文字の大きさ
+// 丸の大きさとすき間は、文字の大きさ20mmのときの値（12・7・2.5mm）を文字の大きさに比例させる
+const DOT_BIG = 12 * CHAR / 20;   // 姓と名の間の丸の直径
+const DOT_SMALL = 7 * CHAR / 20;  // それ以外の丸の直径
+const INK_GAP = 2.5 * CHAR / 20;  // 字面（インクの端）から丸までのすき間（画面・印刷・Word共通）
 const MIN_INK = 0.55;        // 字面の高さの最小値（文字の大きさに対する比）。「一」などが詰まりすぎないように
-const EXTRA_BOLD = 0.6;      // 「太め」のとき文字に付ける輪郭線の太さ（文字の大きさ20mmのとき）。外側に半分ずつ太る
 // Word出力用：Wordの書体（HG教科書体など）の行の上端・下端（文字の大きさに対する比）。
 // 行の高さを (WORD_ASC + WORD_DESC) × 文字の大きさ ちょうどにするので、Wordが余白を上下どちらに入れるかに左右されない
 const WORD_ASC = 0.859, WORD_DESC = 0.141;
@@ -113,8 +114,7 @@ function dotSize(p, k) {
 // 教科書体はパソコンに入っている書体を使う（ライセンス上このページに埋め込めないため）。
 // 候補を上から順に探し、最初に見つかったものを使う。どれもなければブラウザ標準の明朝体にする
 // （"serif" という名前の書体は無いので、書体の指定のあとに付けている serif が使われる）。
-// HG教科書体は太字の書体がないため、ブラウザの太字（疑似ボールド）にする。
-// どの書体でも、さらに同じ色の輪郭線（EXTRA_BOLD）を付けて太くする
+// HG教科書体は太字の書体がないため、ブラウザの太字（疑似ボールド）にする
 const FALLBACK = { family: "serif", weight: 700, label: "ブラウザ標準の明朝体（太字）" };
 const FONT_CANDIDATES = [
 	{ family: "HG教科書体", weight: 700, label: "HG教科書体（太字）" },
@@ -122,7 +122,6 @@ const FONT_CANDIDATES = [
 	{ family: "YuKyokasho", weight: 700, label: "游教科書体（太字）" },
 	{ family: "游教科書体", weight: 700, label: "游教科書体（太字）" },
 ];
-const STROKE = EXTRA_BOLD / CHAR; // 輪郭線の太さ（文字の大きさに対する比）。画面・印刷・Word共通
 // Wordファイルに指定する書体（Wordを開くパソコンの書体で表示されるため、Office付属の書体名にする）
 const DOCX_FONT = "HG教科書体";
 
@@ -161,10 +160,9 @@ let currentFont = FALLBACK;          // 画面・印刷に使っている書体
 // ===== 字面の計測（画面・印刷用）=====
 // 文字の枠（em）ではなく実際のインクの上端・下端を測り、字面から丸までの空きをそろえる。
 // 値は文字の大きさに対する比。asc：ベースラインより上、desc：ベースラインより下、h：asc + desc。
-// 「太め」の輪郭線の分も含める。字面が MIN_INK より低い字は、字面の中心を変えずに上下へ広げる
+// 字面が MIN_INK より低い字は、字面の中心を変えずに上下へ広げる
 const inkCache = new Map();
 function ink(c) {
-	const stroke = STROKE;
 	const key = cssFont(currentFont) + "\u0000" + c;
 	if (!inkCache.has(key)) {
 		const ctx = ctx2d();
@@ -172,7 +170,6 @@ function ink(c) {
 		const m = ctx.measureText(c);
 		let asc = m.actualBoundingBoxAscent / 100, desc = m.actualBoundingBoxDescent / 100;
 		if (!(asc + desc > 0)) { asc = 0.88; desc = 0.12; } // 測れない字は文字の枠で代用
-		asc += stroke / 2; desc += stroke / 2;
 		const extra = Math.max(0, MIN_INK - (asc + desc)) / 2;
 		asc += extra; desc += extra;
 		inkCache.set(key, { asc, desc, h: asc + desc });
@@ -212,12 +209,6 @@ function docxLayout(p) {
 	}
 	const last = chars[chars.length - 1];
 	return { s, chars, dots, bottom: Math.max(1, BOTTOM - last.bottom) };
-}
-
-// 「太め」の輪郭線（Word 2010以降）
-function docxOutline(widthMm) {
-	return `<w14:textOutline w14:w="${emu(widthMm)}" w14:cap="rnd" w14:cmpd="sng" w14:algn="ctr"><w14:solidFill><w14:srgbClr w14:val="000000"/></w14:solidFill>` +
-		`<w14:prstDash w14:val="solid"/><w14:round/></w14:textOutline>`;
 }
 
 // 6人未満のページは右に寄せる（縦書きは右から読むため）。j番目の人が入る列番号
@@ -261,10 +252,6 @@ function buildCard(p, x, y) {
 		t.setAttribute("text-anchor", "middle");
 		t.style.fontFamily = `"${currentFont.family}", serif`;
 		t.style.fontWeight = currentFont.weight;
-		// 太字よりさらに太くするため、同じ色の輪郭線を付ける
-		t.setAttribute("stroke", "#000");
-		t.setAttribute("stroke-width", STROKE * size);
-		t.setAttribute("stroke-linejoin", "round");
 		t.textContent = c;
 		svg.appendChild(t);
 		card.appendChild(svg);
@@ -311,7 +298,8 @@ const emu = mm => Math.round(mm * 36000);         // mm → EMU
 const TW_PAGE_W = tw(PAGE_W), TW_PAGE_H = tw(PAGE_H), TW_MX = tw(MARGIN_X);
 const TW_GAP = tw(GAP);
 const TW_CARD = Math.floor((TW_PAGE_W - TW_MX * 2 - TW_GAP * (PER_PAGE - 1)) / PER_PAGE);
-const NOTE_BEFORE = 3, NOTE_LINE = 4, MARGIN_BOTTOM = 5; // 注記の位置（mm）
+// 表の下の段落（改ページ・中心線の固定先）。表の下の余白（MARGIN_Y_BOTTOM）に収まるよう小さくする
+const NOTE_BEFORE = 0, NOTE_LINE = 1, MARGIN_BOTTOM = 2;
 
 function xmlEsc(s) {
 	return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
@@ -335,7 +323,7 @@ function docxCharPara({ c, s }) {
 	// 縮小しない字はスタイルの値のまま（あとで書体や大きさをスタイルでまとめて変えられる）
 	const pp = s < 1 ? `<w:spacing w:before="0" w:after="0" w:line="${tw(CHAR * WORD_LINE * s)}" w:lineRule="exact"/>` : "";
 	const sz = Math.round(CHAR * s / 25.4 * 72 * 2); // 半ポイント
-	const rp = s < 1 ? `<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>${docxOutline(EXTRA_BOLD * s)}` : "";
+	const rp = s < 1 ? `<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>` : "";
 	return `<w:p><w:pPr><w:pStyle w:val="NameChar"/>${pp}</w:pPr><w:r>${rp ? `<w:rPr>${rp}</w:rPr>` : ""}<w:t>${xmlEsc(c)}</w:t></w:r></w:p>`;
 }
 
@@ -410,7 +398,7 @@ function docxStyles() {
 		`<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:widowControl w:val="0"/></w:pPr></w:style>` +
 		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameChar"><w:name w:val="名前の文字"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
 		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(CHAR * WORD_LINE)}" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>` +
-		`<w:rPr>${font(DOCX_FONT)}<w:b/><w:bCs/><w:color w:val="000000"/><w:sz w:val="${charSz}"/><w:szCs w:val="${charSz}"/>${docxOutline(EXTRA_BOLD)}</w:rPr></w:style>` +
+		`<w:rPr>${font(DOCX_FONT)}<w:b/><w:bCs/><w:color w:val="000000"/><w:sz w:val="${charSz}"/><w:szCs w:val="${charSz}"/></w:rPr></w:style>` +
 		`<w:style w:type="paragraph" w:customStyle="1" w:styleId="NameDot"><w:name w:val="名前の丸"/><w:basedOn w:val="Normal"/><w:qFormat/>` +
 		`<w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="${tw(DOT_SMALL + INK_GAP * 2)}" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr>` +
 		`<w:rPr><w:sz w:val="4"/><w:szCs w:val="4"/></w:rPr></w:style>` +
